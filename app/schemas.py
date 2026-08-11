@@ -28,3 +28,12 @@ class TransferOut(BaseModel):
     amount_cents: int
     status: str
     created_at: datetime
+
+
+class TransactionOut(BaseModel):
+    id: UUID
+    counterparty_account_id: UUID
+    direction: str
+    amount_cents: int
+    status: str
+    created_at: datetime
