@@ -1,5 +1,5 @@
 from datetime import datetime
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
 
@@ -11,4 +11,20 @@ class AccountCreate(BaseModel):
 class AccountOut(BaseModel):
     id: UUID
     balance_cents: int
+    created_at: datetime
+
+
+class TransferCreate(BaseModel):
+    from_account_id: UUID
+    to_account_id: UUID
+    amount_cents: int = Field(gt=0)
+    idempotency_key: str = Field(default_factory=lambda: str(uuid4()))
+
+
+class TransferOut(BaseModel):
+    id: UUID
+    from_account_id: UUID
+    to_account_id: UUID
+    amount_cents: int
+    status: str
     created_at: datetime
