@@ -2,8 +2,10 @@ from fastapi import FastAPI
 from sqlalchemy import text
 
 from app.db import engine
+from app.routers import accounts
 
 app = FastAPI(title="Transaction Ledger API")
+app.include_router(accounts.router)
 
 
 @app.get("/health")
