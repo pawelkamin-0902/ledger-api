@@ -15,6 +15,22 @@ _SELECT_BY_KEY = text(
     """
 )
 
+_DEBIT = text(
+    """
+    UPDATE accounts
+    SET balance_cents = balance_cents - :amount
+    WHERE id = :id AND balance_cents >= :amount
+    """
+)
+
+_CREDIT = text(
+    """
+    UPDATE accounts
+    SET balance_cents = balance_cents + :amount
+    WHERE id = :id
+    """
+)
+
 
 def _fetch_by_key(idempotency_key: str):
     with engine.connect() as conn:
@@ -33,36 +49,39 @@ def create_transfer(payload: TransferCreate, response: Response):
         response.status_code = 200
         return existing
 
+    from_id = str(payload.from_account_id)
+    to_id = str(payload.to_account_id)
+    amount = payload.amount_cents
+
     try:
         with engine.begin() as conn:
-            debited = conn.execute(
-                text(
-                    """
-                    UPDATE accounts
-                    SET balance_cents = balance_cents - :amount
-                    WHERE id = :from_id AND balance_cents >= :amount
-                    """
-                ),
-                {"amount": payload.amount_cents, "from_id": str(payload.from_account_id)},
-            )
-            if debited.rowcount == 0:
-                raise HTTPException(
-                    status_code=422,
-                    detail="Insufficient funds or source account not found",
-                )
-
-            credited = conn.execute(
-                text(
-                    """
-                    UPDATE accounts
-                    SET balance_cents = balance_cents + :amount
-                    WHERE id = :to_id
-                    """
-                ),
-                {"amount": payload.amount_cents, "to_id": str(payload.to_account_id)},
-            )
-            if credited.rowcount == 0:
-                raise HTTPException(status_code=422, detail="Destination account not found")
+            # Two accounts are locked per transfer (via the row-locking UPDATE
+            # below). A transfer A->B running concurrently with B->A would
+            # deadlock if each locked its "from" account first. Always
+            # touching the lower id first, regardless of debit/credit role,
+            # makes every concurrent transfer acquire locks in the same
+            # global order so Postgres can serialize them instead of
+            # deadlocking.
+            if from_id < to_id:
+                debited = conn.execute(_DEBIT, {"id": from_id, "amount": amount})
+                if debited.rowcount == 0:
+                    raise HTTPException(
+                        status_code=422,
+                        detail="Insufficient funds or source account not found",
+                    )
+                credited = conn.execute(_CREDIT, {"id": to_id, "amount": amount})
+                if credited.rowcount == 0:
+                    raise HTTPException(status_code=422, detail="Destination account not found")
+            else:
+                credited = conn.execute(_CREDIT, {"id": to_id, "amount": amount})
+                if credited.rowcount == 0:
+                    raise HTTPException(status_code=422, detail="Destination account not found")
+                debited = conn.execute(_DEBIT, {"id": from_id, "amount": amount})
+                if debited.rowcount == 0:
+                    raise HTTPException(
+                        status_code=422,
+                        detail="Insufficient funds or source account not found",
+                    )
 
             row = conn.execute(
                 text(
@@ -76,9 +95,9 @@ def create_transfer(payload: TransferCreate, response: Response):
                 ),
                 {
                     "idempotency_key": payload.idempotency_key,
-                    "from_id": str(payload.from_account_id),
-                    "to_id": str(payload.to_account_id),
-                    "amount": payload.amount_cents,
+                    "from_id": from_id,
+                    "to_id": to_id,
+                    "amount": amount,
                 },
             ).mappings().one()
     except IntegrityError:
